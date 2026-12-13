@@ -197,3 +197,55 @@ def test_dates() -> None:
     assert r["issue_date"] == "2026-08-01" and r["due_date"] is None
     r = read(CII.replace(b">20260930<", b">20260231<", 1))
     assert r["issue_date"] is None
+
+
+# --- agreed with MiniERP on 2026-12-13: IBAN form, tax in the invoice currency, net fallback, CII contact e-mail ----
+
+def test_ibans_lose_whitespace_and_are_upper_case() -> None:
+    r = read(UBL.replace(b"<cbc:ID>DE02120300000000202051<", b"<cbc:ID> de02 1203 0000\t0000 2020 51\n<"))
+    assert r["seller"]["iban"] == "DE02120300000000202051"
+    r = read(CII.replace(b"<ram:IBANID>DE89370400440532013000<", b"<ram:IBANID>de89 3704 0044 0532 0130 00<"))
+    assert r["seller"]["iban"] == "DE89370400440532013000"
+    r = read(CII.replace(b"<ram:IBANID>DE89370400440532013000<", b"<ram:IBANID>  <"))
+    assert r["seller"]["iban"] is None
+
+
+def test_ubl_tax_total_in_the_invoice_currency() -> None:
+    # XRechnung with a tax currency (BT-6): a second TaxTotal holds the tax in that currency, without subtotals
+    two = UBL.replace(b"<cac:TaxTotal><cbc:TaxAmount>95.30</cbc:TaxAmount>",
+                      b'<cac:TaxTotal><cbc:TaxAmount currencyID="CHF">88.10</cbc:TaxAmount></cac:TaxTotal>'
+                      b'<cac:TaxTotal><cbc:TaxAmount currencyID="EUR">95.38</cbc:TaxAmount>')
+    r = read(two)
+    assert r["totals"]["tax"] == 95.38 and check(r) == []
+    assert r["tax_groups"] == [{"rate": 19.0, "basis": 502.0, "tax": 95.38, "category": "S"}]
+    # no TaxTotal in the invoice currency: the first one
+    r = read(two.replace(b'currencyID="EUR">95.38<', b'currencyID="USD">95.38<'))
+    assert r["totals"]["tax"] == 88.1
+    # no currencyID at all: the first one (as before)
+    assert read(UBL)["totals"]["tax"] == 95.3
+
+
+def test_net_falls_back_to_the_line_total_only_when_missing() -> None:
+    ubl = UBL.replace(b"<cac:LegalMonetaryTotal>", b"<cac:LegalMonetaryTotal><cbc:LineExtensionAmount>500.00</cbc:LineExtensionAmount>")
+    assert read(ubl)["totals"]["net"] == 502.0  # TaxExclusiveAmount wins
+    assert read(ubl.replace(b"<cbc:TaxExclusiveAmount>502.00</cbc:TaxExclusiveAmount>", b""))["totals"]["net"] == 500.0
+    assert read(UBL.replace(b"<cbc:TaxExclusiveAmount>502.00</cbc:TaxExclusiveAmount>", b""))["totals"]["net"] is None
+    cii = CII.replace(b"<ram:LineTotalAmount>598.00</ram:LineTotalAmount><ram:ChargeTotalAmount>", b"<ram:LineTotalAmount>597.00</ram:LineTotalAmount><ram:ChargeTotalAmount>")
+    assert read(cii)["totals"]["net"] == 598.0  # TaxBasisTotalAmount wins
+    assert read(cii.replace(b"<ram:TaxBasisTotalAmount>598.00</ram:TaxBasisTotalAmount>", b""))["totals"]["net"] == 597.0
+
+
+def test_cii_contact_email() -> None:
+    contact = b"<ram:DefinedTradeContact><ram:PersonName>Max Mustermann</ram:PersonName>"
+    with_mail = contact + b"<ram:EmailURIUniversalCommunication><ram:URIID>buchhaltung@example.com</ram:URIID></ram:EmailURIUniversalCommunication>"
+    cii = CII.replace(contact, with_mail).replace(
+        b"<ram:Name>Kunde GmbH</ram:Name>",
+        b"<ram:Name>Kunde GmbH</ram:Name><ram:DefinedTradeContact><ram:EmailURIUniversalCommunication><ram:URIID>einkauf@example.org</ram:URIID>"
+        b"</ram:EmailURIUniversalCommunication></ram:DefinedTradeContact>")
+    r = read(cii)
+    assert r["seller"]["email"] == "buchhaltung@example.com" and r["buyer"]["email"] == "einkauf@example.org"
+    # the electronic address (BT-34 / BT-49) comes first, as before
+    uri = b'<ram:URIUniversalCommunication><ram:URIID schemeID="EM">rechnung@example.com</ram:URIID></ram:URIUniversalCommunication>'
+    r = read(cii.replace(b"<ram:SpecifiedTaxRegistration><ram:ID schemeID=\"VA\">", uri + b"<ram:SpecifiedTaxRegistration><ram:ID schemeID=\"VA\">"))
+    assert r["seller"]["email"] == "rechnung@example.com"
+    assert read(CII)["seller"]["email"] is None

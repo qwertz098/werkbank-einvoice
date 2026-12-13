@@ -8,6 +8,7 @@ Structured data is exact: there is no text recognition involved, so the result c
 Numbers are floats (or None), dates ISO 8601 strings (or None).
 """
 import math
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -57,6 +58,11 @@ def _date(text: str | None) -> str | None:
     return None
 
 
+def _iban(text: str | None) -> str | None:
+    """An IBAN without any whitespace, upper case (as MiniERP's banking.normalize_iban)."""
+    return re.sub(r"\s+", "", text or "").upper() or None
+
+
 def _t(el: etree._Element, path: str) -> str | None:
     """Stripped text of the first hit of an XPath, None when there is no hit or it is empty."""
     hit = el.xpath(path, namespaces=NS)
@@ -83,7 +89,8 @@ def read_cii(root: etree._Element) -> Result:
                 "zip": x(f"{base}/ram:PostalTradeAddress/ram:PostcodeCode"),
                 "city": x(f"{base}/ram:PostalTradeAddress/ram:CityName"),
                 "country": x(f"{base}/ram:PostalTradeAddress/ram:CountryID"),
-                "email": x(f"{base}/ram:URIUniversalCommunication/ram:URIID")}
+                "email": x(f"{base}/ram:URIUniversalCommunication/ram:URIID")
+                or x(f"{base}/ram:DefinedTradeContact/ram:EmailURIUniversalCommunication/ram:URIID")}
 
     agreement = "//ram:ApplicableHeaderTradeAgreement"
     lines = []
@@ -112,14 +119,15 @@ def read_cii(root: etree._Element) -> Result:
             "payment_terms": x("//ram:SpecifiedTradePaymentTerms/ram:Description"),
             "currency": x("//ram:ApplicableHeaderTradeSettlement/ram:InvoiceCurrencyCode"),
             "seller": {**party(f"{agreement}/ram:SellerTradeParty"),
-                       "iban": x("//ram:PayeePartyCreditorFinancialAccount/ram:IBANID") or x("//ram:PayeeSpecifiedCreditorFinancialAccount/ram:IBANID"),
+                       "iban": _iban(x("//ram:PayeePartyCreditorFinancialAccount/ram:IBANID") or x("//ram:PayeeSpecifiedCreditorFinancialAccount/ram:IBANID")),
                        "bic": x("//ram:PayeeSpecifiedCreditorFinancialInstitution/ram:BICID")},
             "buyer": party(f"{agreement}/ram:BuyerTradeParty"),
             "buyer_reference": x(f"{agreement}/ram:BuyerReference"),
             "order_reference": x(f"{agreement}/ram:BuyerOrderReferencedDocument/ram:IssuerAssignedID"),
             "lines": lines,
             "tax_groups": groups,
-            "totals": {"net": _amount(x(f"{sums}/ram:TaxBasisTotalAmount")), "tax": _amount(x(f"{sums}/ram:TaxTotalAmount")),
+            # net: the tax basis total; only when it is missing, the sum of the line totals
+            "totals": {"net": _amount(x(f"{sums}/ram:TaxBasisTotalAmount") or x(f"{sums}/ram:LineTotalAmount")), "tax": _amount(x(f"{sums}/ram:TaxTotalAmount")),
                        "gross": _amount(x(f"{sums}/ram:GrandTotalAmount")), "due": _amount(x(f"{sums}/ram:DuePayableAmount"))}}
 
 
@@ -168,6 +176,11 @@ def read_ubl(root: etree._Element) -> Result:
     # A CreditNote has no cbc:DueDate in UBL 2.1; its due date is in the payment means.
     due = x("cbc:DueDate") or x("cac:PaymentMeans/cbc:PaymentDueDate")
     account = "cac:PaymentMeans/cac:PayeeFinancialAccount"
+    currency = x("cbc:DocumentCurrencyCode")
+    # The tax total in the invoice currency (a second TaxTotal may hold the tax in the tax currency), else the first one
+    tax = next((t for t in root.xpath("cac:TaxTotal/cbc:TaxAmount", namespaces=NS) if currency and t.get("currencyID") == currency), None)
+    tax_text = ((tax.text or "").strip() or None) if tax is not None else x("cac:TaxTotal/cbc:TaxAmount")
+    monetary = "cac:LegalMonetaryTotal"
     return {"format": "ubl",
             "profile": x("cbc:CustomizationID"),
             "number": x("cbc:ID"),
@@ -175,15 +188,16 @@ def read_ubl(root: etree._Element) -> Result:
             "issue_date": _date(x("cbc:IssueDate")),
             "due_date": _date(due),
             "payment_terms": x("cac:PaymentTerms/cbc:Note"),
-            "currency": x("cbc:DocumentCurrencyCode"),
+            "currency": currency,
             "seller": {**party("cac:AccountingSupplierParty/cac:Party"),
-                       "iban": x(f"{account}/cbc:ID"),
+                       "iban": _iban(x(f"{account}/cbc:ID")),
                        "bic": x(f"{account}/cac:FinancialInstitutionBranch/cbc:ID")},
             "buyer": party("cac:AccountingCustomerParty/cac:Party"),
             "buyer_reference": x("cbc:BuyerReference"),
             "order_reference": x("cac:OrderReference/cbc:ID"),
             "lines": lines,
             "tax_groups": groups,
-            "totals": {"net": _amount(x("cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount")), "tax": _amount(x("cac:TaxTotal/cbc:TaxAmount")),
-                       "gross": _amount(x("cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount")),
-                       "due": _amount(x("cac:LegalMonetaryTotal/cbc:PayableAmount"))}}
+            # net: TaxExclusiveAmount; only when it is missing, the sum of the line amounts
+            "totals": {"net": _amount(x(f"{monetary}/cbc:TaxExclusiveAmount") or x(f"{monetary}/cbc:LineExtensionAmount")), "tax": _amount(tax_text),
+                       "gross": _amount(x(f"{monetary}/cbc:TaxInclusiveAmount")),
+                       "due": _amount(x(f"{monetary}/cbc:PayableAmount"))}}

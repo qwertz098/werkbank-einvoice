@@ -125,11 +125,12 @@ Where each field comes from:
 |---|---|---|
 | `number`, `type_code`, `issue_date` | `ExchangedDocument/ID`, `TypeCode`, `IssueDateTime` | `cbc:ID`, `InvoiceTypeCode` / `CreditNoteTypeCode`, `IssueDate` |
 | `due_date`, `payment_terms` | `SpecifiedTradePaymentTerms/DueDateDateTime`, `Description` | `cbc:DueDate` (else `PaymentMeans/PaymentDueDate`), `PaymentTerms/Note` |
-| `seller`, `buyer` | `SellerTradeParty`, `BuyerTradeParty`; VAT ID scheme `VA`, tax number `FC` | `AccountingSupplierParty`, `AccountingCustomerParty`; a `PartyTaxScheme` with scheme `VAT` (or none) is the VAT ID, any other scheme the tax number |
+| `seller`, `buyer` | `SellerTradeParty`, `BuyerTradeParty`; VAT ID scheme `VA`, tax number `FC`; `email` from `URIUniversalCommunication`, else the contact's `EmailURIUniversalCommunication` | `AccountingSupplierParty`, `AccountingCustomerParty`; a `PartyTaxScheme` with scheme `VAT` (or none) is the VAT ID, any other scheme the tax number |
 | `seller.iban`, `seller.bic` | `PayeePartyCreditorFinancialAccount/IBANID`, `PayeeSpecifiedCreditorFinancialInstitution/BICID` | `PaymentMeans/PayeeFinancialAccount/ID`, `.../FinancialInstitutionBranch/ID` |
-| `totals` | `TaxBasisTotalAmount`, `TaxTotalAmount`, `GrandTotalAmount`, `DuePayableAmount` | `TaxExclusiveAmount`, `TaxTotal/TaxAmount`, `TaxInclusiveAmount`, `PayableAmount` |
+| `totals` | `TaxBasisTotalAmount` (missing: `LineTotalAmount`), `TaxTotalAmount`, `GrandTotalAmount`, `DuePayableAmount` | `TaxExclusiveAmount` (missing: `LineExtensionAmount`), `TaxTotal/TaxAmount` in the invoice currency (none: the first `TaxTotal`), `TaxInclusiveAmount`, `PayableAmount` |
 
-Amounts that are not numbers (or not finite) become `null`; values are taken as written (no rounding).
+IBANs come without whitespace and in upper case. Amounts that are not numbers (or not finite) become `null`; amounts
+are taken as written (no rounding).
 
 ## Safety
 
