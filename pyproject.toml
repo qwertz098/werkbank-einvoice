@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[project]
+name = "werkbank-einvoice"
+dynamic = ["version"]
+description = "Read electronic invoices (XRechnung, ZUGFeRD, Factur-X; UBL and CII, also embedded in a PDF) into one dict, safely."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Kristian Krause" }]
+requires-python = ">=3.15"
+# Lower bounds only, always the newest release (no upper caps). Licences: lxml BSD-3-Clause, pypdf BSD-3-Clause.
+dependencies = [
+    "lxml>=6.2.1",
+    "pypdf>=7.3.1",
+]
+keywords = ["e-invoice", "xrechnung", "zugferd", "factur-x", "en16931", "ubl", "cii"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.15",
+    "Operating System :: OS Independent",
+    "Topic :: Office/Business :: Financial :: Accounting",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2", "ruff>=0.17.7", "mypy>=2.4.1", "packaging>=26.4"]
+
+[project.urls]
+Source = "https://github.com/qwertz098/werkbank-einvoice"
+Changelog = "https://github.com/qwertz098/werkbank-einvoice/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/werkbank_einvoice/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/werkbank_einvoice"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 200  # long lines are the house style (as in Docs and MiniERP)
+target-version = "py315"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "S", "BLE", "A", "RUF"]
+ignore = [
+    "S101",    # assert in tests
+    "RUF001",  # full-width punctuation in the Chinese and Japanese texts is intended
+    "RUF003",
+]
+
+[tool.mypy]
+python_version = "3.15"
+files = ["src", "tests", "tools"]
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["lxml", "lxml.*"]
+ignore_missing_imports = true
