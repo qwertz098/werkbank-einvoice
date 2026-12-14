@@ -76,6 +76,7 @@ The messages are English. An app with its own i18n translates by `code` and fill
 
 | Code | When | English text |
 |---|---|---|
+| `bad_amount` | An amount, quantity or rate is there but no decimal number (see `bad_amounts`). | An amount is not a number and was left out. |
 | `lines_mismatch` | The line totals differ from the net total by more than 0.05. | The lines add up to {lines}, but the invoice states a net amount of {net} (allowances, charges or extra costs?). |
 | `sum_mismatch` | Net plus tax differs from the gross total by more than 0.02. | Net plus tax does not give the gross amount. |
 | `no_number` | The invoice number is missing. | The invoice number is missing. |
@@ -115,9 +116,19 @@ every other value a string or `null`.
   "tax_groups": [{"rate": 19.0, "basis": 100.0, "tax": 19.0, "category": "S"}],
   "totals": {"net": 100.0, "tax": 19.0, "gross": 119.0, "due": 119.0},
   "source": "xml",                      // always "xml": structured data, not OCR
-  "confidence": 1.0                     // always 1.0
+  "confidence": 1.0                     // 1.0; 0.5 when an amount is no decimal number (bad_amounts)
 }
 ```
+
+Only when an amount, quantity or rate is there but is no decimal number, the result has one more key (since 0.1.1):
+
+```jsonc
+  "bad_amounts": [{"field": "totals.gross", "raw": "1,190.00"}, {"field": "lines[0].qty", "raw": "zwei"}]
+```
+
+`field` is the place in the result (`totals.<name>`, `lines[<index>].<name>`, `tax_groups[<index>].<name>`, indexes
+from 0), `raw` the text as written (at most 40 characters); the value itself is `null`, `confidence` is 0.5 and
+`check()` starts with `bad_amount`.
 
 Where each field comes from:
 
@@ -129,8 +140,11 @@ Where each field comes from:
 | `seller.iban`, `seller.bic` | `PayeePartyCreditorFinancialAccount/IBANID`, `PayeeSpecifiedCreditorFinancialInstitution/BICID` | `PaymentMeans/PayeeFinancialAccount/ID`, `.../FinancialInstitutionBranch/ID` |
 | `totals` | `TaxBasisTotalAmount` (missing: `LineTotalAmount`), `TaxTotalAmount`, `GrandTotalAmount`, `DuePayableAmount` | `TaxExclusiveAmount` (missing: `LineExtensionAmount`), `TaxTotal/TaxAmount` in the invoice currency (none: the first `TaxTotal`), `TaxInclusiveAmount`, `PayableAmount` |
 
-IBANs come without whitespace and in upper case. Amounts that are not numbers (or not finite) become `null`; amounts
-are taken as written (no rounding).
+IBANs come without whitespace and in upper case. Amounts, quantities and rates are read as XML Schema `xs:decimal`
+only: an optional sign, ASCII digits and an optional decimal point, whitespace around it allowed. Anything else
+(`NaN`, `INF`, `1e3`, `1_00`, `1,190.00`, `1 000`, digits of other scripts) and numbers no float holds (400 digits)
+become `null` and are listed in `bad_amounts`; an empty element is just missing. Amounts are taken as written (no
+rounding).
 
 ## Safety
 

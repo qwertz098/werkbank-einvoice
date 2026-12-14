@@ -16,6 +16,15 @@ SUM_TOLERANCE = Decimal("0.02")
 
 # code -> language -> text; {lines} and {net} are amounts formatted with two decimals ("1026.00")
 MESSAGES: dict[str, dict[str, str]] = {
+    "bad_amount": {
+        "en": "An amount is not a number and was left out.",
+        "de": "Ein Betrag ist keine Zahl und wurde weggelassen.",
+        "fr": "Un montant n'est pas un nombre et a été ignoré.",
+        "es": "Un importe no es un número y se ha omitido.",
+        "it": "Un importo non è un numero ed è stato tralasciato.",
+        "zh": "某个金额不是数字，已忽略。",
+        "ja": "数値でない金額があり、省略しました。",
+    },
     "lines_mismatch": {
         "en": "The lines add up to {lines}, but the invoice states a net amount of {net} (allowances, charges or extra costs?).",
         "de": "Die Positionen ergeben {lines}, die Rechnung nennt netto {net} (Zu-/Abschläge oder Nebenkosten?).",
@@ -127,6 +136,8 @@ def _dec(value: Any) -> Decimal:
 def check(result: dict[str, Any]) -> list[InvoiceWarning]:
     """Plausibility warnings for a result of read(): line sums and taxes against the totals, missing key fields."""
     out: list[InvoiceWarning] = []
+    if result.get("bad_amounts"):  # first: it explains the warnings about missing or mismatching amounts after it
+        out.append(InvoiceWarning("bad_amount"))
     lines = result.get("lines") or []
     totals = result.get("totals") or {}
     net, tax, gross = totals.get("net"), totals.get("tax"), totals.get("gross")

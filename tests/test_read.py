@@ -1,4 +1,6 @@
 """Reading: the tests of MiniERP's reader (ported, with invented data) plus credit notes, PDFs and the output contract."""
+import json
+
 import pytest
 
 from samples import CII, CII_CONTRACT, CII_CONTRACT_RESULT, CREDIT_NOTE, TEST_IBANS, UBL, iban_ok, pdf
@@ -11,7 +13,7 @@ TOP_KEYS = {"format", "profile", "number", "type_code", "issue_date", "due_date"
 
 
 def assert_contract_shape(r: dict[str, object]) -> None:
-    assert set(r) == TOP_KEYS
+    assert set(r) == TOP_KEYS or set(r) == TOP_KEYS | {"bad_amounts"}  # bad_amounts only when an amount is no number
     assert isinstance(r["seller"], dict) and set(r["seller"]) == PARTY_KEYS | {"iban", "bic"}
     assert isinstance(r["buyer"], dict) and set(r["buyer"]) == PARTY_KEYS
     assert isinstance(r["lines"], list) and all(set(line) == LINE_KEYS for line in r["lines"])
@@ -183,8 +185,39 @@ def test_only_bytes_are_accepted() -> None:
 def test_amounts_that_are_no_numbers_are_none() -> None:
     r = read(UBL.replace(b"<cbc:PriceAmount>125.50<", b"<cbc:PriceAmount>12,50<").replace(b"<cbc:PayableAmount>597.38<", b"<cbc:PayableAmount>Infinity<")
              .replace(b"<cbc:TaxExclusiveAmount>502.00<", b"<cbc:TaxExclusiveAmount>NaN<").replace(b"<cbc:LineExtensionAmount>502.00<", b"<cbc:LineExtensionAmount>1E999999<"))
+    assert_contract_shape(r)
     assert r["lines"][0]["unit_price"] is None and r["lines"][0]["net"] is None
     assert r["totals"]["due"] is None and r["totals"]["net"] is None
+    assert r["bad_amounts"] == [{"field": "lines[0].unit_price", "raw": "12,50"}, {"field": "lines[0].net", "raw": "1E999999"},
+                                {"field": "totals.net", "raw": "NaN"}, {"field": "totals.due", "raw": "Infinity"}]
+    assert r["confidence"] == 0.5 and check(r)[0].code == "bad_amount"
+
+
+def _amounts(tax: str, net: str, gross: str, due: str) -> bytes:
+    return (UBL.replace(b"<cbc:TaxAmount>95.30<", f"<cbc:TaxAmount>{tax}<".encode()).replace(b"<cbc:TaxExclusiveAmount>502.00<", f"<cbc:TaxExclusiveAmount>{net}<".encode())
+            .replace(b"<cbc:TaxInclusiveAmount>597.38<", f"<cbc:TaxInclusiveAmount>{gross}<".encode())
+            .replace(b"<cbc:PayableAmount>597.38<", f"<cbc:PayableAmount>{due}<".encode()))
+
+
+def test_amounts_are_xml_schema_decimals_only() -> None:
+    # the lexical form of xs:decimal: sign, ASCII digits, a decimal point; whitespace around it is allowed
+    r = read(_amounts("+95.", " 502.00\n", ".5", "-1"))
+    assert r["totals"] == {"net": 502.0, "tax": 95.0, "gross": 0.5, "due": -1.0} and "bad_amounts" not in r and r["confidence"] == 1.0
+    for raw in ("nan", "inf", "Infinity", "1e3", "1E400", "1_00", "\uff11\uff11\uff19", "\u0661\u0662", "1,190.00", "1 000", "0x10", "--1", ".", "+",
+                "1" * 400):
+        r = read(_amounts("95.30", "502.00", raw, "597.38"))
+        assert r["totals"]["gross"] is None, raw
+        assert r["bad_amounts"] == [{"field": "totals.gross", "raw": raw[:40]}] and r["confidence"] == 0.5, raw
+        assert [w.code for w in check(r)] == ["bad_amount", "no_gross"], raw
+        json.dumps(r, allow_nan=False)  # strict JSON, whatever came in
+    assert read(_amounts("95.30", "502.00", "", "597.38"))["confidence"] == 1.0  # empty is missing, not bad
+
+
+def test_bad_amounts_name_lines_and_tax_groups() -> None:
+    r = read(CII.replace(b">6.0000</ram:BilledQuantity>", b">sechs</ram:BilledQuantity>").replace(b">19.00</ram:RateApplicablePercent>", b">19 %</ram:RateApplicablePercent>"))
+    assert r["bad_amounts"] == [{"field": "lines[0].qty", "raw": "sechs"}, {"field": "lines[0].tax_rate", "raw": "19 %"},
+                                {"field": "lines[1].tax_rate", "raw": "19 %"}, {"field": "tax_groups[0].rate", "raw": "19 %"}]
+    assert r["lines"][0]["qty"] is None and r["tax_groups"][0]["rate"] is None
 
 
 def test_numbers_keep_their_decimals() -> None:

@@ -76,6 +76,15 @@ def test_order_of_warnings() -> None:
     assert [w.text("de") for w in check(r)][1:] == ["Netto plus Steuer ergibt nicht den Bruttobetrag.", "Die Rechnungsnummer fehlt."]
 
 
+def test_bad_amount_comes_first() -> None:
+    r = _invoice(gross=None)
+    r["bad_amounts"] = [{"field": "totals.gross", "raw": "nan"}]
+    assert codes(r) == ["bad_amount", "no_gross"]
+    assert check(r)[0].text("de") == "Ein Betrag ist keine Zahl und wurde weggelassen."
+    r["bad_amounts"] = []
+    assert codes(r) == ["no_gross"]
+
+
 def test_ubl_warning_as_dict() -> None:
     (w,) = check(read(UBL))
     assert w == InvoiceWarning("sum_mismatch") and hash(w) == hash(InvoiceWarning("sum_mismatch"))

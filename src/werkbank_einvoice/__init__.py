@@ -18,7 +18,7 @@ __all__ = [
     "ERROR_CODES", "LANGUAGES", "MAX_INPUT_BYTES", "MAX_PDF_ATTACHMENTS", "MAX_XML_BYTES", "MESSAGES", "PDF_XML_NAMES",
     "WARNING_CODES", "EInvoiceError", "InvoiceWarning", "check", "language", "messages", "read",
 ]
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 def read(data: bytes, filename: str | None = None) -> dict[str, Any]:
@@ -39,5 +39,6 @@ def read(data: bytes, filename: str | None = None) -> dict[str, Any]:
         shown = name[:60]
         raise EInvoiceError("unsupported_format", f'The XML format "{shown}" is not supported (expected: CII or UBL).', root=shown)
     out["source"] = "xml"
-    out["confidence"] = 1.0
+    # structured data is exact; an amount that is no decimal number (listed in bad_amounts) makes the whole result doubtful
+    out["confidence"] = 0.5 if out.get("bad_amounts") else 1.0
     return out

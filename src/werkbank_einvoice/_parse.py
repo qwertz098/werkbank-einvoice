@@ -5,7 +5,8 @@
 - UBL: OASIS UBL 2.1 Invoice and CreditNote (XRechnung UBL, Peppol BIS Billing).
 
 Structured data is exact: there is no text recognition involved, so the result carries source "xml" and confidence 1.0.
-Numbers are floats (or None), dates ISO 8601 strings (or None).
+Numbers are floats (or None), dates ISO 8601 strings (or None). Amounts, quantities and rates are read as xs:decimal
+only; one that is there but no decimal number is None and listed in `bad_amounts` (the result's confidence is then 0.5).
 """
 import math
 import re
@@ -26,25 +27,46 @@ NS = {
 }
 
 
-def _dec(text: str | None) -> Decimal | None:
-    if text is None or text == "":
-        return None
-    try:
-        value = Decimal(str(text).strip())
-    except (InvalidOperation, ValueError):
-        return None
-    return value if value.is_finite() else None
+# The lexical form of xs:decimal: an optional sign, ASCII digits with an optional decimal point; no exponent, no
+# underscores, no thousands separators, no other digits. Whitespace around it is allowed (XML Schema collapses it).
+_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+_XML_SPACE = " \t\r\n"
+RAW_SHOWN = 40
+"""Characters of a bad amount's text kept in `bad_amounts` (the rest is cut off)."""
 
 
-def _num(value: Decimal | None) -> float | None:
-    if value is None:
-        return None
-    out = float(value)
-    return out if math.isfinite(out) else None
+class Amounts:
+    """Turns the text of amounts, quantities and rates into floats and remembers those that are no xs:decimal.
 
+    A value that is missing or empty is None and nothing else; a value that is there but no decimal number (or one no
+    float holds, such as 400 digits) is None as well and is listed as {field, raw} (`bad_amounts` in the result).
+    """
 
-def _amount(text: str | None) -> float | None:
-    return _num(_dec(text))
+    def __init__(self) -> None:
+        self.bad: list[dict[str, str]] = []
+
+    def __call__(self, text: str | None, field: str) -> float | None:
+        if text is None:
+            return None
+        raw = text.strip(_XML_SPACE)
+        if raw == "":
+            return None
+        value: float | None = None
+        if _DECIMAL.fullmatch(raw):
+            try:
+                value = float(Decimal(raw))
+            except (InvalidOperation, ValueError, OverflowError):
+                value = None
+            if value is not None and not math.isfinite(value):
+                value = None
+        if value is None:
+            self.bad.append({"field": field, "raw": raw[:RAW_SHOWN]})
+        return value
+
+    def finish(self, out: Result) -> Result:
+        if self.bad:
+            out["bad_amounts"] = self.bad
+        return out
 
 
 def _date(text: str | None) -> str | None:
@@ -92,25 +114,26 @@ def read_cii(root: etree._Element) -> Result:
                 "email": x(f"{base}/ram:URIUniversalCommunication/ram:URIID")
                 or x(f"{base}/ram:DefinedTradeContact/ram:EmailURIUniversalCommunication/ram:URIID")}
 
+    amount = Amounts()
     agreement = "//ram:ApplicableHeaderTradeAgreement"
     lines = []
-    for li in root.xpath("//ram:IncludedSupplyChainTradeLineItem", namespaces=NS):
+    for i, li in enumerate(root.xpath("//ram:IncludedSupplyChainTradeLineItem", namespaces=NS)):
         qty = li.xpath("ram:SpecifiedLineTradeDelivery/ram:BilledQuantity", namespaces=NS)
         lines.append({"pos": _t(li, "ram:AssociatedDocumentLineDocument/ram:LineID"),
                       "text": _t(li, "ram:SpecifiedTradeProduct/ram:Name"),
                       "description": _t(li, "ram:SpecifiedTradeProduct/ram:Description"),
                       "seller_item_id": _t(li, "ram:SpecifiedTradeProduct/ram:SellerAssignedID"),
-                      "qty": _amount(qty[0].text) if qty else None,
+                      "qty": amount(qty[0].text, f"lines[{i}].qty") if qty else None,
                       "unit": qty[0].get("unitCode") if qty else None,
-                      "unit_price": _amount(_t(li, "ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice/ram:ChargeAmount")),
-                      "net": _amount(_t(li, "ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount")),
-                      "tax_rate": _amount(_t(li, "ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:RateApplicablePercent")),
+                      "unit_price": amount(_t(li, "ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice/ram:ChargeAmount"), f"lines[{i}].unit_price"),
+                      "net": amount(_t(li, "ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount"), f"lines[{i}].net"),
+                      "tax_rate": amount(_t(li, "ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:RateApplicablePercent"), f"lines[{i}].tax_rate"),
                       "tax_category": _t(li, "ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:CategoryCode")})
-    groups = [{"rate": _amount(_t(t, "ram:RateApplicablePercent")), "basis": _amount(_t(t, "ram:BasisAmount")),
-               "tax": _amount(_t(t, "ram:CalculatedAmount")), "category": _t(t, "ram:CategoryCode")}
-              for t in root.xpath("//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax", namespaces=NS)]
+    groups = [{"rate": amount(_t(t, "ram:RateApplicablePercent"), f"tax_groups[{i}].rate"), "basis": amount(_t(t, "ram:BasisAmount"), f"tax_groups[{i}].basis"),
+               "tax": amount(_t(t, "ram:CalculatedAmount"), f"tax_groups[{i}].tax"), "category": _t(t, "ram:CategoryCode")}
+              for i, t in enumerate(root.xpath("//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax", namespaces=NS))]
     sums = "//ram:SpecifiedTradeSettlementHeaderMonetarySummation"
-    return {"format": "cii",
+    return amount.finish({"format": "cii",
             "profile": x("//rsm:ExchangedDocumentContext/ram:GuidelineSpecifiedDocumentContextParameter/ram:ID"),
             "number": x("//rsm:ExchangedDocument/ram:ID"),
             "type_code": x("//rsm:ExchangedDocument/ram:TypeCode"),
@@ -127,8 +150,9 @@ def read_cii(root: etree._Element) -> Result:
             "lines": lines,
             "tax_groups": groups,
             # net: the tax basis total; only when it is missing, the sum of the line totals
-            "totals": {"net": _amount(x(f"{sums}/ram:TaxBasisTotalAmount") or x(f"{sums}/ram:LineTotalAmount")), "tax": _amount(x(f"{sums}/ram:TaxTotalAmount")),
-                       "gross": _amount(x(f"{sums}/ram:GrandTotalAmount")), "due": _amount(x(f"{sums}/ram:DuePayableAmount"))}}
+            "totals": {"net": amount(x(f"{sums}/ram:TaxBasisTotalAmount") or x(f"{sums}/ram:LineTotalAmount"), "totals.net"),
+                       "tax": amount(x(f"{sums}/ram:TaxTotalAmount"), "totals.tax"),
+                       "gross": amount(x(f"{sums}/ram:GrandTotalAmount"), "totals.gross"), "due": amount(x(f"{sums}/ram:DuePayableAmount"), "totals.due")}})
 
 
 # --- UBL ---------------------------------------------------------------------------------------------------------
@@ -155,23 +179,24 @@ def read_ubl(root: etree._Element) -> Result:
                 "country": x(f"{base}/cac:PostalAddress/cac:Country/cbc:IdentificationCode"),
                 "email": x(f"{base}/cac:Contact/cbc:ElectronicMail")}
 
+    amount = Amounts()
     credit = localname(root) == "CreditNote"
     lines = []
-    for li in root.xpath("//cac:InvoiceLine | //cac:CreditNoteLine", namespaces=NS):
+    for i, li in enumerate(root.xpath("//cac:InvoiceLine | //cac:CreditNoteLine", namespaces=NS)):
         qty = li.xpath("cbc:InvoicedQuantity | cbc:CreditedQuantity", namespaces=NS)
         lines.append({"pos": x("cbc:ID", li),
                       "text": x("cac:Item/cbc:Name", li),
                       "description": x("cac:Item/cbc:Description", li),
                       "seller_item_id": x("cac:Item/cac:SellersItemIdentification/cbc:ID", li),
-                      "qty": _amount(qty[0].text) if qty else None,
+                      "qty": amount(qty[0].text, f"lines[{i}].qty") if qty else None,
                       "unit": qty[0].get("unitCode") if qty else None,
-                      "unit_price": _amount(x("cac:Price/cbc:PriceAmount", li)),
-                      "net": _amount(x("cbc:LineExtensionAmount", li)),
-                      "tax_rate": _amount(x("cac:Item/cac:ClassifiedTaxCategory/cbc:Percent", li)),
+                      "unit_price": amount(x("cac:Price/cbc:PriceAmount", li), f"lines[{i}].unit_price"),
+                      "net": amount(x("cbc:LineExtensionAmount", li), f"lines[{i}].net"),
+                      "tax_rate": amount(x("cac:Item/cac:ClassifiedTaxCategory/cbc:Percent", li), f"lines[{i}].tax_rate"),
                       "tax_category": x("cac:Item/cac:ClassifiedTaxCategory/cbc:ID", li)})
-    groups = [{"rate": _amount(x("cac:TaxCategory/cbc:Percent", t)), "basis": _amount(x("cbc:TaxableAmount", t)),
-               "tax": _amount(x("cbc:TaxAmount", t)), "category": x("cac:TaxCategory/cbc:ID", t)}
-              for t in root.xpath("//cac:TaxTotal/cac:TaxSubtotal", namespaces=NS)]
+    groups = [{"rate": amount(x("cac:TaxCategory/cbc:Percent", t), f"tax_groups[{i}].rate"), "basis": amount(x("cbc:TaxableAmount", t), f"tax_groups[{i}].basis"),
+               "tax": amount(x("cbc:TaxAmount", t), f"tax_groups[{i}].tax"), "category": x("cac:TaxCategory/cbc:ID", t)}
+              for i, t in enumerate(root.xpath("//cac:TaxTotal/cac:TaxSubtotal", namespaces=NS))]
     type_code = x("cbc:CreditNoteTypeCode") if credit else x("cbc:InvoiceTypeCode")
     # A CreditNote has no cbc:DueDate in UBL 2.1; its due date is in the payment means.
     due = x("cbc:DueDate") or x("cac:PaymentMeans/cbc:PaymentDueDate")
@@ -181,7 +206,7 @@ def read_ubl(root: etree._Element) -> Result:
     tax = next((t for t in root.xpath("cac:TaxTotal/cbc:TaxAmount", namespaces=NS) if currency and t.get("currencyID") == currency), None)
     tax_text = ((tax.text or "").strip() or None) if tax is not None else x("cac:TaxTotal/cbc:TaxAmount")
     monetary = "cac:LegalMonetaryTotal"
-    return {"format": "ubl",
+    return amount.finish({"format": "ubl",
             "profile": x("cbc:CustomizationID"),
             "number": x("cbc:ID"),
             "type_code": type_code or ("381" if credit else "380"),
@@ -198,6 +223,7 @@ def read_ubl(root: etree._Element) -> Result:
             "lines": lines,
             "tax_groups": groups,
             # net: TaxExclusiveAmount; only when it is missing, the sum of the line amounts
-            "totals": {"net": _amount(x(f"{monetary}/cbc:TaxExclusiveAmount") or x(f"{monetary}/cbc:LineExtensionAmount")), "tax": _amount(tax_text),
-                       "gross": _amount(x(f"{monetary}/cbc:TaxInclusiveAmount")),
-                       "due": _amount(x(f"{monetary}/cbc:PayableAmount"))}}
+            "totals": {"net": amount(x(f"{monetary}/cbc:TaxExclusiveAmount") or x(f"{monetary}/cbc:LineExtensionAmount"), "totals.net"),
+                       "tax": amount(tax_text, "totals.tax"),
+                       "gross": amount(x(f"{monetary}/cbc:TaxInclusiveAmount"), "totals.gross"),
+                       "due": amount(x(f"{monetary}/cbc:PayableAmount"), "totals.due")}})
